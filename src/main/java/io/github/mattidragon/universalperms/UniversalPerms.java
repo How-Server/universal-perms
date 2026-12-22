@@ -12,6 +12,8 @@ import net.fabricmc.fabric.impl.permission.FabricPermissionCommandCheck;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.suggestions.SuggestionContext;
 import net.minecraft.resources.Identifier;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.permissions.PermissionProviderCheck;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -56,13 +58,37 @@ public class UniversalPerms implements ModInitializer {
         // Since 26.4 requirements must be a PermissionProviderCheck or a FabricPermissionCommandCheck so that they can be
         // converted for the suggestion tree. The wrapped context is either a CommandSourceStack or a SuggestionContext.
         ((CommandNodeAccess) node).setRequirement(new FabricPermissionCommandCheck<>(
-                owner -> (hasEntity(owner) ? owner.checkPermission(permission) : TriState.DEFAULT).orElseGet(() -> requirement.test(owner)),
-                requirement));
+                owner -> (hasEntity(owner) ? owner.checkPermission(permission) : TriState.DEFAULT).orElseGet(() -> testOriginal(requirement, owner)),
+                context -> testOriginal(requirement, context)));
 
         node.getChildren().forEach(child -> alterNode(child, location, visited));
 
         if (!name.isEmpty())
             location.removeLast();
+    }
+
+    /**
+     * Tests the original requirement against the given context. Vanilla's {@link PermissionProviderCheck} and fabric's
+     * {@link FabricPermissionCommandCheck} accept any context, but plain lambdas (from other mods or composed predicates)
+     * only accept a {@link CommandSourceStack}. When building the suggestion tree the context is a {@link SuggestionContext}
+     * instead, so for those we test against the player's own command source.
+     */
+    private static boolean testOriginal(Predicate<Object> requirement, Object context) {
+        Object original = requirement; // Widen first, Predicate<Object> is inconvertible to PermissionProviderCheck<?>
+        if (context instanceof CommandSourceStack
+                || original instanceof PermissionProviderCheck<?>
+                || original instanceof FabricPermissionCommandCheck<?>) {
+            return requirement.test(context);
+        }
+        if (context instanceof SuggestionContext suggestionContext && suggestionContext.entity() instanceof ServerPlayer player) {
+            return requirement.test(player.createCommandSourceStack());
+        }
+        try {
+            return requirement.test(context);
+        } catch (ClassCastException e) {
+            LOGGER.debug("Requirement {} can't be tested against {}, denying", requirement, context.getClass().getName());
+            return false;
+        }
     }
 
     private static boolean hasEntity(PermissionContextOwner owner) {
