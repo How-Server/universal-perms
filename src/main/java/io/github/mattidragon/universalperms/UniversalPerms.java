@@ -7,12 +7,16 @@ import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.event.Event;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.util.TriState;
+import net.fabricmc.fabric.api.permission.v1.PermissionContextOwner;
+import net.fabricmc.fabric.impl.permission.FabricPermissionCommandCheck;
 import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.suggestions.SuggestionContext;
 import net.minecraft.resources.Identifier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.*;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
@@ -47,13 +51,26 @@ public class UniversalPerms implements ModInitializer {
         }
 
         var permission = createPermission("use", location);
-        var requirement = node.getRequirement();
-        ((CommandNodeAccess)node).setRequirement((CommandSourceStack source) -> (source.getEntity() == null ? TriState.DEFAULT : source.checkPermission(permission)).orElseGet(() -> requirement.test(source)));
+        @SuppressWarnings("unchecked")
+        var requirement = (Predicate<Object>) (Predicate<?>) node.getRequirement();
+        // Since 26.4 requirements must be a PermissionProviderCheck or a FabricPermissionCommandCheck so that they can be
+        // converted for the suggestion tree. The wrapped context is either a CommandSourceStack or a SuggestionContext.
+        ((CommandNodeAccess) node).setRequirement(new FabricPermissionCommandCheck<>(
+                owner -> (hasEntity(owner) ? owner.checkPermission(permission) : TriState.DEFAULT).orElseGet(() -> requirement.test(owner)),
+                requirement));
 
         node.getChildren().forEach(child -> alterNode(child, location, visited));
 
         if (!name.isEmpty())
             location.removeLast();
+    }
+
+    private static boolean hasEntity(PermissionContextOwner owner) {
+        return switch (owner) {
+            case CommandSourceStack source -> source.getEntity() != null;
+            case SuggestionContext context -> context.entity() != null;
+            default -> false;
+        };
     }
 
     public static Identifier createPermission(String type, Iterable<String> command) {
